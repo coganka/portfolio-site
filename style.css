@@ -227,6 +227,9 @@ h1 {
   margin: 0;
   text-wrap: pretty;
 }
+.bio + .bio {
+  margin-top: 0.65em;
+}
 .bio a {
   color: var(--text);
 }
