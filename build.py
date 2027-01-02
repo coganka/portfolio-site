@@ -41,6 +41,6 @@ if output.exists():
 output.mkdir()
 for filename in ('index.html', 'style.css', 'script.js', 'CNAME', 'app-ads.txt'):
     shutil.copy2(ROOT / filename, output / filename)
-for folder in ('assets', 'ferryjam', 'fluffypop', 'glidra', 'pocketmesh', 'pukumo', 'sardolino', 'trippycam'):
+for folder in ('assets', 'ferryjam', 'fluffypop', 'glidra', 'pocketmesh', 'pukumo', 'sardolino', 'scalelab', 'trippycam'):
     shutil.copytree(ROOT / folder, output / folder, ignore=shutil.ignore_patterns('.DS_Store'))
 print(f'Validated {len(page.links)} references; static site assembled.')
