@@ -28,7 +28,10 @@ for link in page.links:
     if parts.scheme or parts.netloc:
         continue
     if parts.path:
-        assert (ROOT / parts.path).is_file(), f'Missing file: {link}'
+        target = ROOT / parts.path
+        if parts.path.endswith('/'):
+            target = target / 'index.html'
+        assert target.is_file(), f'Missing file: {link}'
     elif parts.fragment:
         assert parts.fragment in page.ids, f'Missing anchor: {link}'
 
@@ -36,7 +39,8 @@ output = ROOT / 'dist'
 if output.exists():
     shutil.rmtree(output)
 output.mkdir()
-for filename in ('index.html', 'style.css', 'script.js'):
+for filename in ('index.html', 'style.css', 'script.js', 'CNAME', 'app-ads.txt'):
     shutil.copy2(ROOT / filename, output / filename)
-shutil.copytree(ROOT / 'assets', output / 'assets', ignore=shutil.ignore_patterns('.DS_Store'))
+for folder in ('assets', 'ferryjam', 'fluffypop', 'glidra', 'pocketmesh', 'pukumo', 'sardolino', 'trippycam'):
+    shutil.copytree(ROOT / folder, output / folder, ignore=shutil.ignore_patterns('.DS_Store'))
 print(f'Validated {len(page.links)} references; static site assembled.')

@@ -1,216 +1,304 @@
-(() => {
-  const canvas = document.getElementById("scene");
-  const ctx = canvas.getContext("2d");
-  const motion = document.getElementById("motion");
-  const mode = document.getElementById("mode");
-  const reset = document.getElementById("reset");
-  const help = document.getElementById("scene-help");
-  if (!ctx) {
-    help.textContent = "Explore the renderer using the link below.";
-    [motion, mode, reset].forEach((button) => (button.hidden = true));
-    return;
+const $ = (selector) => document.querySelector(selector);
+const menu = $(".menu");
+function toggleMenu(open) {
+  menu.setAttribute("aria-expanded", String(open));
+  $("#nav").classList.toggle("open", open);
+}
+menu.onclick = () => toggleMenu(menu.getAttribute("aria-expanded") !== "true");
+document.addEventListener("click", (event) => {
+  if (!menu.contains(event.target)) toggleMenu(false);
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && $("#nav").classList.contains("open")) {
+    toggleMenu(false);
+    menu.focus();
   }
-  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  let paused = reduced.matches,
-    wire = false,
-    angleX = 0.68,
-    angleY = -0.42;
-  let width = 0,
-    height = 0,
-    active = true,
-    drag = null,
-    frame = 0,
-    last = 0;
-  const vertices = [],
-    faces = [];
-  const rings = 84,
-    sides = 10;
-  const center = (t) => [
-    0.58 * (2 + Math.cos(3 * t)) * Math.cos(2 * t),
-    0.58 * (2 + Math.cos(3 * t)) * Math.sin(2 * t),
-    0.58 * Math.sin(3 * t),
-  ];
-  const normalize = (vector) => {
-    const length = Math.hypot(...vector);
-    return vector.map((value) => value / length);
-  };
-  for (let i = 0; i < rings; i++) {
-    const t = (i / rings) * Math.PI * 2;
-    const point = center(t);
-    const next = center(t + 0.001);
-    const tangent = normalize(next.map((value, axis) => value - point[axis]));
-    const normal = normalize([-tangent[1], tangent[0], 0]);
-    const binormal = [
-      -tangent[2] * normal[1],
-      tangent[2] * normal[0],
-      tangent[0] * normal[1] - tangent[1] * normal[0],
-    ];
-    for (let j = 0; j < sides; j++) {
-      const v = (j / sides) * Math.PI * 2;
-      vertices.push(
-        point.map(
-          (value, axis) =>
-            value +
-            0.24 * (Math.cos(v) * normal[axis] + Math.sin(v) * binormal[axis]),
-        ),
+});
+$(".filters").hidden = false;
+const filters = document.querySelectorAll("[data-filter]");
+filters.forEach(
+  (button) =>
+    (button.onclick = () => {
+      filters.forEach((item) =>
+        item.setAttribute("aria-pressed", String(item === button)),
       );
+      const value = button.dataset.filter;
+      document.querySelectorAll("[data-platform]").forEach((card) => {
+        card.hidden = value !== "all" && card.dataset.platform !== value;
+      });
+    }),
+);
+
+// Build a tube around a parametric curve, with intersecting strands at different depths.
+function sculpture(gl) {
+  const canvas = gl.canvas;
+  const vertex = `
+    attribute vec3 position, normal;
+    attribute vec2 uv;
+    uniform vec2 angle, scale;
+    varying vec3 n, p;
+    varying vec2 v;
+    vec3 rotate(vec3 a) {
+      vec2 s=sin(angle), c=cos(angle);
+      a.yz=mat2(c.x,s.x,-s.x,c.x)*a.yz;
+      a.xy=mat2(c.y,s.y,-s.y,c.y)*a.xy;
+      return a;
     }
+    void main() {
+      n=rotate(normal);
+      p=rotate(position);
+      v=uv;
+      gl_Position=vec4(p.xy*scale,-p.z*.25,1.-p.z*.055);
+    }`;
+  const fragment = `
+    precision highp float;
+    varying vec3 n,p;
+    varying vec2 v;
+    uniform bool wire;
+    void main(){
+      vec3 N=normalize(n);
+      vec3 V=normalize(vec3(0.,0.,11.)-p);
+      vec3 R=reflect(-V,N);
+      float rim=1.-abs(dot(V,N));
+      float key=dot(R,normalize(vec3(-.42,.86,.32)));
+      float strip=R.y+.24*R.x+.17*sin(R.x*4.+p.z);
+      float l=dot(N,normalize(vec3(-.4,.8,.6)))*.5+.5;
+      vec3 color=mix(vec3(.045,.028,.15),vec3(.54,.46,1.),smoothstep(.18,.96,l));
+      color+=vec3(.23,.14,.32)*smoothstep(.1,.95,R.x);
+      color=mix(color,vec3(.09,.07,.25),.7*smoothstep(.0,.45,strip));
+      color+=vec3(.51,.62,.86)*smoothstep(.45,.84,strip);
+      color+=vec3(.55,.54,.48)*exp(-pow(abs(strip-.66)*9.,2.));
+      color+=vec3(.5,.35,.52)*exp(-pow(abs(strip+.7)*8.,2.));
+      color+=vec3(.9,.85,.75)*pow(max(key,0.),12.);
+      color+=vec3(.17,.35,.68)*smoothstep(.5,.98,-R.x);
+      color+=vec3(.52,.44,.79)*pow(rim,2.);
+      color*=.78+.16*p.z;
+      color=mix(color,vec3(1.)-exp(-color*1.4),smoothstep(.65,1.65,color));
+      float grooves=sin(v.x*6.2831853*112.);
+      color*=.962+.038*grooves;
+      if(wire){
+        vec2 f=abs(fract(v*vec2(84.,16.)+.5)-.5);
+        float grid=1.-smoothstep(.015,.07,min(f.x,f.y));
+        color=mix(vec3(.052,.047,.106),vec3(.49,.46,.82)+.48*color,grid);
+      }
+      gl_FragColor=vec4(color,1.);
+    }`;
+  const program = gl.createProgram();
+  for (const [type, source] of [
+    [gl.VERTEX_SHADER, vertex],
+    [gl.FRAGMENT_SHADER, fragment],
+  ]) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS))
+      throw Error(gl.getShaderInfoLog(shader));
+    gl.attachShader(program, shader);
   }
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS))
+    throw Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+  gl.enable(gl.DEPTH_TEST);
+  const { sin, cos, PI, hypot } = Math,
+    tau = 2 * PI;
+  const unit = (a) => a.map((x) => x / hypot(...a));
+  const shapes = [
+    [
+      "Trefoil knot",
+      (t) => [
+        sin(t) + 2 * sin(2 * t),
+        cos(t) - 2 * cos(2 * t),
+        -1.12 * sin(3 * t),
+      ],
+      0.81,
+    ],
+    [
+      "Twisted loop",
+      (t) => [2.65 * cos(t), 1.44 * sin(2 * t), 1.24 * sin(t)],
+      0.87,
+    ],
+    [
+      "Cinquefoil",
+      (t) => [
+        (2.23 + 0.74 * cos(5 * t)) * cos(2 * t),
+        (2.23 + 0.74 * cos(5 * t)) * sin(2 * t),
+        0.85 * sin(5 * t),
+      ],
+      0.59,
+    ],
+  ];
+  const rings = 420,
+    sides = 64,
+    indices = [];
   for (let i = 0; i < rings; i++)
     for (let j = 0; j < sides; j++) {
-      const a = i * sides + j;
-      const b = ((i + 1) % rings) * sides + j;
-      const c = ((i + 1) % rings) * sides + ((j + 1) % sides);
-      const d = i * sides + ((j + 1) % sides);
-      faces.push([a, b, c], [a, c, d]);
+      const a = i * (sides + 1) + j,
+        b = a + sides + 1;
+      indices.push(a, b, b + 1, a, b + 1, a + 1);
     }
-  function draw() {
-    if (!width || !height) return;
-    ctx.clearRect(0, 0, width, height);
-    const sx = Math.sin(angleX),
-      cx = Math.cos(angleX),
-      sy = Math.sin(angleY),
-      cy = Math.cos(angleY);
-    const scale = Math.min(width, height) * 0.83;
-    const projected = vertices.map(([x, y, z]) => {
-      const xx = x * cy + z * sy,
-        zz = -x * sy + z * cy;
-      const yy = y * cx - zz * sx,
-        zzz = y * sx + zz * cx;
-      return {
-        x: width * 0.5 + (xx * scale) / (5.6 + zzz),
-        y: height * 0.5 + (yy * scale) / (5.6 + zzz),
-        z: zzz,
-      };
-    });
-    const ordered = faces
-      .map((ids) => ({
-        ids,
-        z: ids.reduce((v, i) => v + projected[i].z, 0) / 3,
-      }))
-      .sort((a, b) => b.z - a.z);
-    for (const face of ordered) {
-      const [a, b, c] = face.ids.map((i) => projected[i]);
-      const light = Math.max(0, Math.min(1, (2.2 - face.z) / 4.4));
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      ctx.lineTo(c.x, c.y);
-      ctx.closePath();
-      if (!wire) {
-        ctx.fillStyle = `rgb(${25 + light * 68},${24 + light * 24},${23 + light * 8})`;
-        ctx.fill();
-      }
-      ctx.strokeStyle = `rgba(255,${115 + light * 38},${58 + light * 27},${wire ? 0.13 + light * 0.65 : 0.1 + light * 0.5})`;
-      ctx.lineWidth = wire ? 0.65 : 0.55;
-      ctx.stroke();
-    }
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(
+    gl.ELEMENT_ARRAY_BUFFER,
+    new Uint16Array(indices),
+    gl.STATIC_DRAW,
+  );
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  for (const [name, count, start] of [
+    ["position", 3, 0],
+    ["normal", 3, 12],
+    ["uv", 2, 24],
+  ]) {
+    const loc = gl.getAttribLocation(program, name);
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, count, gl.FLOAT, false, 32, start);
   }
-  function schedule() {
-    if (!frame && !paused && active && !document.hidden)
-      frame = requestAnimationFrame(tick);
+  const uniform = (name) => gl.getUniformLocation(program, name);
+  const angle = uniform("angle"),
+    scale = uniform("scale"),
+    wire = uniform("wire");
+  let index = 0,
+    x,
+    y,
+    rotation = 0,
+    drag = null,
+    frame = 0,
+    last = 0,
+    visible = false;
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  let paused = reduced.matches;
+  function draw() {
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.uniform2f(angle, x + 0.16 * sin(rotation * 1.65), y + rotation);
+    gl.drawElements(gl.TRIANGLES, indices.length, gl.UNSIGNED_SHORT, 0);
+  }
+  function reset() {
+    rotation = 0;
+    x = 0.32;
+    y = -0.38;
+    draw();
+  }
+  function shape(delta) {
+    index = (index + delta + shapes.length) % shapes.length;
+    const [name, curve, radius] = shapes[index],
+      data = [];
+    $("#shape").textContent = name;
+    for (let i = 0; i <= rings; i++) {
+      const t = (tau * i) / rings,
+        center = curve(t),
+        prev = curve(t - 0.0001);
+      const [a, b, c] = unit(curve(t + 0.0001).map((val, k) => val - prev[k]));
+      const [u, w] = unit([-b, a]);
+      for (let j = 0; j <= sides; j++) {
+        const phi = (tau * j) / sides;
+        const n = [
+          u * cos(phi) - c * w * sin(phi),
+          w * cos(phi) + c * u * sin(phi),
+          (a * w - b * u) * sin(phi),
+        ];
+        data.push(
+          ...center.map((val, k) => val + radius * n[k]),
+          ...n,
+          i / rings,
+          j / sides,
+        );
+      }
+    }
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW);
+    reset();
+  }
+  function resize() {
+    const ratio = Math.min(devicePixelRatio, 2);
+    canvas.width = Math.round(canvas.clientWidth * ratio);
+    canvas.height = Math.round(canvas.clientHeight * ratio);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    const size = 0.243 * canvas.height;
+    gl.uniform2f(scale, size / canvas.width, size / canvas.height);
+    draw();
   }
   function tick(time) {
     frame = 0;
-    if (paused || !active || document.hidden) return;
-    if (time - last >= 32) {
-      if (!drag) angleY += Math.min(time - last, 60) * 0.00016;
-      draw();
+    if (paused || !visible || document.hidden || drag) return;
+    if (time - last > 32) {
+      rotation += Math.min(60, time - last) * 0.00018;
       last = time;
+      draw();
     }
     schedule();
   }
-  function updateMotion() {
-    motion.innerHTML = paused
-      ? 'Play <span aria-hidden="true">▷</span>'
-      : 'Pause <span aria-hidden="true">Ⅱ</span>';
-    motion.setAttribute("aria-pressed", String(paused));
-    if (paused) {
-      cancelAnimationFrame(frame);
-      frame = 0;
-    } else {
-      last = performance.now();
-      schedule();
-    }
-    draw();
+  function schedule() {
+    if (!frame && visible && !paused && !document.hidden && !drag)
+      frame = requestAnimationFrame(tick);
   }
-  motion.addEventListener("click", () => {
-    paused = !paused;
-    updateMotion();
-  });
-  mode.addEventListener("click", () => {
-    wire = !wire;
-    mode.setAttribute("aria-pressed", String(wire));
+  function setPaused(value) {
+    paused = value;
+    const label = paused ? "Start rotation" : "Pause rotation";
+    $("#motion").textContent = paused ? "▶" : "Ⅱ";
+    $("#motion").setAttribute("aria-label", label);
+    $("#motion").title = label;
+    schedule();
+  }
+  $("#previous").onclick = () => shape(-1);
+  $("#next").onclick = () => shape(1);
+  $("#motion").onclick = () => setPaused(!paused);
+  $("#mode").onclick = (event) => {
+    const button = event.currentTarget;
+    const active = button.getAttribute("aria-pressed") !== "true";
+    button.setAttribute("aria-pressed", String(active));
+    gl.uniform1i(wire, Number(active));
     draw();
-  });
-  reset.addEventListener("click", () => {
-    angleX = 0.68;
-    angleY = -0.42;
+  };
+  canvas.onpointerdown = (e) => {
+    if (e.button !== 0) return;
+    drag = [e.clientX, e.clientY];
+    canvas.setPointerCapture(e.pointerId);
+  };
+  canvas.onpointermove = (e) => {
+    if (!drag) return;
+    y -= (e.clientX - drag[0]) * 0.009;
+    x += (e.clientY - drag[1]) * 0.009;
+    drag = [e.clientX, e.clientY];
     draw();
-  });
-  canvas.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0) return;
-    drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
-    canvas.setPointerCapture(event.pointerId);
-  });
-  canvas.addEventListener("pointermove", (event) => {
-    if (!drag || event.pointerId !== drag.id) return;
-    angleY += (event.clientX - drag.x) * 0.009;
-    angleX += (event.clientY - drag.y) * 0.009;
-    drag.x = event.clientX;
-    drag.y = event.clientY;
-    draw();
-  });
-  const end = () => (drag = null);
-  canvas.addEventListener("pointerup", end);
-  canvas.addEventListener("pointercancel", end);
-  canvas.addEventListener("lostpointercapture", end);
-  canvas.addEventListener("keydown", (event) => {
-    if (
-      !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)
-    )
+  };
+  canvas.onlostpointercapture = () => {
+    drag = null;
+    schedule();
+  };
+  canvas.ondblclick = reset;
+  canvas.onkeydown = (e) => {
+    if (e.key === "Home") reset();
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key))
       return;
-    event.preventDefault();
-    if (event.key === "ArrowLeft") angleY -= 0.12;
-    if (event.key === "ArrowRight") angleY += 0.12;
-    if (event.key === "ArrowUp") angleX -= 0.12;
-    if (event.key === "ArrowDown") angleX += 0.12;
+    e.preventDefault();
+    y += (e.key === "ArrowLeft") * 0.14 - (e.key === "ArrowRight") * 0.14;
+    x += (e.key === "ArrowDown") * 0.14 - (e.key === "ArrowUp") * 0.14;
     draw();
-  });
-  function resize() {
-    const rect = canvas.getBoundingClientRect();
-    width = rect.width;
-    height = rect.height;
-    const dpr = Math.min(devicePixelRatio || 1, 1.5);
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(height * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    draw();
-  }
-  new ResizeObserver(resize).observe(canvas);
-  new IntersectionObserver(
-    (entries) => {
-      active = entries[0].isIntersecting;
-      if (!active) {
-        cancelAnimationFrame(frame);
-        frame = 0;
-      } else schedule();
-    },
-    { threshold: 0.05 },
-  ).observe(canvas);
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) {
-      cancelAnimationFrame(frame);
-      frame = 0;
-    } else {
-      last = performance.now();
-      schedule();
-    }
-  });
-  reduced.addEventListener("change", () => {
-    paused = reduced.matches;
-    updateMotion();
-  });
+  };
+  shape(0);
   resize();
-  updateMotion();
-})();
+  setPaused(paused);
+  new ResizeObserver(resize).observe(canvas);
+  new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
+    schedule();
+  }).observe(canvas);
+  document.addEventListener("visibilitychange", schedule);
+  reduced.addEventListener("change", (e) => setPaused(e.matches));
+  $(".controls").hidden = false;
+}
+function fallback() {
+  $(".controls").hidden = true;
+  const still = new Image();
+  still.src = "assets/trefoil.webp";
+  still.alt = "A three-dimensional trefoil knot";
+  still.style.width = "100%";
+  $("#scene").replaceWith(still);
+}
+try {
+  const gl = $("#scene").getContext("webgl", { alpha: true, antialias: true });
+  if (gl) sculpture(gl);
+  else fallback();
+} catch (error) {
+  console.warn(error);
+  fallback();
+}
